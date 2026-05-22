@@ -8,6 +8,11 @@ on:
         required: true
         default: "3.13.13"
         type: string
+      python_sha256:
+        description: Optional SHA256 for the Python source tarball
+        required: false
+        default: ""
+        type: string
       nginx_version:
         description: Nginx image tag to use
         required: true
@@ -76,5 +81,6 @@ jobs:
           push: true
           build-args: |
             PYTHON_VERSION=${{ inputs.python_version }}
+            PYTHON_SHA256=${{ inputs.python_sha256 }}
             NGINX_VERSION=${{ inputs.nginx_version }}
           tags: ${{ steps.tags.outputs.tags }}
