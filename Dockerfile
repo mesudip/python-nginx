@@ -1,6 +1,5 @@
-FROM nginx:1.30.1-alpine3.23
-
-COPY nginx.conf /etc/nginx/nginx.conf
+ARG NGINX_VERSION=1.30.1-alpine3.23
+FROM nginx:${NGINX_VERSION}
 
 # copied from https://github.com/docker-library/python/blob/3d7b328b66525fe2e82af7063af10c176b6ee8cd/3.13/alpine3.21/Dockerfile
 RUN set -eux; \
@@ -10,8 +9,8 @@ RUN set -eux; \
 	;
 
 ENV GPG_KEY 7169605F62C751356D054A26A821E680E5FA6305
-ENV PYTHON_VERSION 3.13.13
-ENV PYTHON_SHA256 9cf9427bee9e2242e3877dd0f6b641c1853ca461f39d6503ce260a59c80bf0d9
+ARG PYTHON_VERSION=3.13.13
+ENV PYTHON_VERSION=${PYTHON_VERSION}
 
 RUN set -eux; \
 	\
