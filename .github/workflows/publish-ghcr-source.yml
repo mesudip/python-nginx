@@ -1,0 +1,122 @@
+name: Publish Docker image (nginx from source)
+
+# Builds the nginx base from nginx/docker-nginx's mainline Alpine Dockerfiles instead of pulling
+# nginx:<version>-alpine from Docker Hub, for a new nginx release that Docker Hub does not have yet.
+# The Dockerfiles install nginx.org's signed packages, as the official image does.
+# Each architecture builds on its own native runner; the last job joins them under one tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: Python version to build
+        required: true
+        default: "3.13.18"
+        type: string
+      nginx_version:
+        description: nginx version in nginx/docker-nginx mainline/alpine-slim (for example 1.31.11)
+        required: true
+        type: string
+      docker_nginx_ref:
+        description: nginx/docker-nginx commit, tag or branch that has that version
+        required: true
+        default: master
+        type: string
+      push_latest:
+        description: Also push the latest tag
+        required: true
+        default: false
+        type: boolean
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.build.outputs.tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout nginx/docker-nginx
+        uses: actions/checkout@v4
+        with:
+          repository: nginx/docker-nginx
+          ref: ${{ inputs.docker_nginx_ref }}
+          path: docker-nginx
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build nginx and python-nginx
+        id: build
+        env:
+          PYTHON_VERSION: ${{ inputs.python_version }}
+          NGINX_VERSION: ${{ inputs.nginx_version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eux
+          slim=docker-nginx/mainline/alpine-slim
+          grep -Eq "^ENV NGINX_VERSION +${NGINX_VERSION}\$" "$slim/Dockerfile"
+          alpine=$(sed -nE 's/^FROM alpine:([0-9.]+)$/\1/p' "$slim/Dockerfile")
+          test -n "$alpine"
+          # mainline/alpine starts FROM nginx:<version>-alpine-slim, which resolves to the local build.
+          docker build --pull --provenance=false -t "nginx:${NGINX_VERSION}-alpine-slim" "$slim"
+          docker build --provenance=false -t "nginx:${NGINX_VERSION}-alpine${alpine}" docker-nginx/mainline/alpine
+          tag="${REGISTRY}/${IMAGE_NAME}:py${PYTHON_VERSION}-nginx${NGINX_VERSION}-alpine${alpine}"
+          docker build --provenance=false \
+            --build-arg PYTHON_VERSION="${PYTHON_VERSION}" \
+            --build-arg NGINX_VERSION="${NGINX_VERSION}-alpine${alpine}" \
+            -t "${tag}-${ARCH}" .
+          docker run --rm "${tag}-${ARCH}" sh -c 'nginx -v && python3 --version && nginx -t'
+          docker push "${tag}-${ARCH}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Join the architectures under one tag
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          PUSH_LATEST: ${{ inputs.push_latest }}
+        run: |
+          set -eux
+          tags=(-t "$TAG")
+          if [ "$PUSH_LATEST" = "true" ]; then
+            tags+=(-t "${REGISTRY}/${IMAGE_NAME}:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${TAG}-amd64" "${TAG}-arm64"
+          docker buildx imagetools inspect "$TAG"
